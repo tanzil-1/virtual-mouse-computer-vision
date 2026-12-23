@@ -1,3 +1,4 @@
+
 import math
 
 from src.config import PINCH_THRESHOLD
@@ -10,7 +11,15 @@ class GestureController:
         self.pinch_threshold = pinch_threshold
         self._previous_pinching = False
 
-    # CALCULATE DISTANCE BETWEEN TWO FINGERTIPS
+    # 1. UPDATE THE PINCH THRESHOLD
+    def update_settings(self, pinch_threshold):
+
+        self.pinch_threshold = max(
+            0.01,
+            min(float(pinch_threshold), 0.20)
+        )
+
+    # 2. CALCULATE DISTANCE BETWEEN TWO POINTS
     def calculate_distance(self, point1, point2):
 
         distance = math.hypot(
@@ -20,7 +29,7 @@ class GestureController:
 
         return distance
 
-    # DETECT THUMB-INDEX PINCH
+    # 3. DETECT THUMB-INDEX PINCH
     def is_pinching(self, landmarks):
 
         if landmarks is None or len(landmarks) < 21:
@@ -36,13 +45,14 @@ class GestureController:
 
         return distance < self.pinch_threshold
 
-    # PROCESS GESTURE AND DETECT A NEW CLICK
+    # 4. PROCESS THE GESTURE
     def process(self, landmarks):
 
         pinching = self.is_pinching(landmarks)
 
-        # A click occurs only when the pinch first begins
-        left_click = pinching and not self._previous_pinching
+        left_click = (
+            pinching and not self._previous_pinching
+        )
 
         self._previous_pinching = pinching
 
@@ -51,7 +61,7 @@ class GestureController:
             "left_click": left_click
         }
 
-    # RESET GESTURE STATE
+    # 5. RESET GESTURE STATE
     def reset(self):
 
         self._previous_pinching = False
