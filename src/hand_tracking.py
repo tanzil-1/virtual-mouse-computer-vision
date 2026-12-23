@@ -1,140 +1,191 @@
-
 import cv2
 import mediapipe as mp
 import time
+import threading
 
-# -----------------------------
-# 1. Model configuration
-# -----------------------------
-
-MODEL_PATH = "models/hand_landmarker.task"
-
-BaseOptions = mp.tasks.BaseOptions
-HandLandmarker = mp.tasks.vision.HandLandmarker
-HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
-RunningMode = mp.tasks.vision.RunningMode
-
-options = HandLandmarkerOptions(
-    base_options=BaseOptions(model_asset_path=MODEL_PATH),
-    running_mode=RunningMode.VIDEO,
-    num_hands=1,
-    min_hand_detection_confidence=0.5,
-    min_hand_presence_confidence=0.5,
-    min_tracking_confidence=0.5
+from src.config import (
+    MODEL_PATH,
+    CAMERA_INDEX,
+    CAMERA_WIDTH,
+    CAMERA_HEIGHT,
+    MAX_HANDS,
+    MIN_DETECTION_CONFIDENCE,
+    MIN_HAND_PRESENCE_CONFIDENCE,
+    MIN_TRACKING_CONFIDENCE
 )
 
-# -----------------------------
-# 2. Start webcam
-# -----------------------------
 
-camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+class HandTracker:
 
-if not camera.isOpened():
-    print("Error: Could not access webcam.")
-    exit()
+    def __init__(self):
 
-# -----------------------------
-# 3. Start hand detection
-# -----------------------------
+        self.camera = None
 
-with HandLandmarker.create_from_options(options) as landmarker:
+        self._thread = None
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
 
-    while True:
-        success, frame = camera.read()
+        self._latest_frame = None
+        self._latest_landmarks = []
 
-        if not success:
-            print("Error: Could not read webcam frame.")
-            break
+        self._running = False
+        self._error = None
 
-        # Mirror the webcam image
-        frame = cv2.flip(frame, 1)
+    # START HAND TRACKING
+    def start(self):
 
-        # Get frame dimensions
-        height, width, _ = frame.shape
+        if self._thread is not None and self._thread.is_alive():
+            return
 
-        # OpenCV uses BGR; MediaPipe input uses RGB
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        self._stop_event.clear()
+        self._error = None
 
-        # Convert the frame into a MediaPipe image
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=rgb_frame
+        self._thread = threading.Thread(
+            target=self._tracking_loop,
+            daemon=True
         )
 
-        # VIDEO mode requires an increasing timestamp
-        timestamp_ms = int(time.monotonic() * 1000)
+        self._thread.start()
 
-        # Detect hand landmarks
-        result = landmarker.detect_for_video(
-            mp_image,
-            timestamp_ms
+    # BACKGROUND TRACKING LOOP
+    def _tracking_loop(self):
+
+        self.camera = cv2.VideoCapture(
+            CAMERA_INDEX,
+            cv2.CAP_DSHOW
         )
 
-        # -----------------------------
-        # 4. Draw detected landmarks
-        # -----------------------------
+        if not self.camera.isOpened():
+            self._error = "Could not access webcam."
+            self.camera.release()
+            self.camera = None
+            return
 
-        if result.hand_landmarks:
-            for hand_landmarks in result.hand_landmarks:
+        self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+        self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
 
-                # Draw all 21 landmark points
-                for landmark in hand_landmarks:
-                    x = int(landmark.x * width)
-                    y = int(landmark.y * height)
+        self._running = True
 
-                    cv2.circle(
-                        frame,
-                        (x, y),
-                        5,
-                        (0, 255, 0),
-                        cv2.FILLED
-                    )
+        try:
 
-                # Highlight index fingertip (landmark 8)
-                index_tip = hand_landmarks[8]
-                index_x = int(index_tip.x * width)
-                index_y = int(index_tip.y * height)
+            BaseOptions = mp.tasks.BaseOptions
+            HandLandmarker = mp.tasks.vision.HandLandmarker
+            HandLandmarkerOptions = (
+                mp.tasks.vision.HandLandmarkerOptions
+            )
+            RunningMode = mp.tasks.vision.RunningMode
 
-                cv2.circle(
-                    frame,
-                    (index_x, index_y),
-                    12,
-                    (255, 0, 255),
-                    cv2.FILLED
-                )
-
-                cv2.putText(
-                    frame,
-                    "Hand Detected",
-                    (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    1,
-                    (0, 255, 0),
-                    2
-                )
-
-        else:
-            cv2.putText(
-                frame,
-                "No Hand Detected",
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1,
-                (0, 0, 255),
-                2
+            options = HandLandmarkerOptions(
+                base_options=BaseOptions(
+                    model_asset_path=str(MODEL_PATH)
+                ),
+                running_mode=RunningMode.VIDEO,
+                num_hands=MAX_HANDS,
+                min_hand_detection_confidence=MIN_DETECTION_CONFIDENCE,
+                min_hand_presence_confidence=MIN_HAND_PRESENCE_CONFIDENCE,
+                min_tracking_confidence=MIN_TRACKING_CONFIDENCE
             )
 
-        cv2.imshow("Virtual Mouse - Hand Tracking", frame)
+            with HandLandmarker.create_from_options(options) as landmarker:
 
-        # Press Q to quit
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+                last_timestamp = 0
 
-# -----------------------------
-# 5. Release resources
-# -----------------------------
+                while not self._stop_event.is_set():
 
-camera.release()
-cv2.destroyAllWindows()
+                    success, frame = self.camera.read()
 
-print("Hand tracking program closed.")
+                    if not success:
+                        self._error = "Could not read webcam frame."
+                        break
+
+                    # Mirror the webcam image
+                    frame = cv2.flip(frame, 1)
+
+                    # Convert BGR to RGB
+                    rgb_frame = cv2.cvtColor(
+                        frame,
+                        cv2.COLOR_BGR2RGB
+                    )
+
+                    mp_image = mp.Image(
+                        image_format=mp.ImageFormat.SRGB,
+                        data=rgb_frame
+                    )
+
+                    # MediaPipe requires increasing timestamps
+                    timestamp_ms = time.monotonic_ns() // 1_000_000
+                    timestamp_ms = max(
+                        timestamp_ms,
+                        last_timestamp + 1
+                    )
+                    last_timestamp = timestamp_ms
+
+                    result = landmarker.detect_for_video(
+                        mp_image,
+                        timestamp_ms
+                    )
+
+                    # Convert landmarks into simple coordinate tuples
+                    detected_landmarks = []
+
+                    if result.hand_landmarks:
+
+                        for hand in result.hand_landmarks:
+
+                            hand_points = [
+                                (point.x, point.y, point.z)
+                                for point in hand
+                            ]
+
+                            detected_landmarks.append(hand_points)
+
+                    # Safely share the newest result with the GUI
+                    with self._lock:
+
+                        self._latest_frame = frame.copy()
+                        self._latest_landmarks = detected_landmarks
+
+        except Exception as error:
+
+            self._error = str(error)
+
+        finally:
+
+            if self.camera is not None:
+                self.camera.release()
+                self.camera = None
+
+            self._running = False
+
+    # GET THE LATEST CAMERA FRAME AND LANDMARKS
+    def get_latest_data(self):
+
+        with self._lock:
+
+            if self._latest_frame is None:
+                return None, []
+
+            return (
+                self._latest_frame.copy(),
+                self._latest_landmarks.copy()
+            )
+
+    # CHECK WHETHER TRACKING IS ACTIVE
+    def is_running(self):
+
+        return self._running
+
+    # GET ANY ERROR
+    def get_error(self):
+
+        return self._error
+
+    # STOP HAND TRACKING
+    def stop(self):
+
+        self._stop_event.set()
+
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+
+        self._running = False
