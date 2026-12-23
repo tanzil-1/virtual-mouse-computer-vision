@@ -11,6 +11,22 @@ env
 # C extensions
 *.so
 
+# VS Code
+.vscode/
+
+# SQLite database
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
+# Temporary files
+*.log
+*.tmp
+
+# OS files
+.DS_Store
+Thumbs.db
+
 # Distribution / packaging
 .Python
 build/
